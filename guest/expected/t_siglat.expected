@@ -1,0 +1,5 @@
+busy loop: ok
+blocked read: ok
+sleep loop: ok
+default action: ok
+exit 0

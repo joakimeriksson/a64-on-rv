@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: cargo test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-latest is AArch64 (Apple silicon): the differential tests (tests/diff_native.rs) run the
+        # instructions natively there and compare with the translation
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --release
+
+  riscv64:
+    name: build a64rv (riscv64gc-unknown-linux-musl)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: riscv64gc-unknown-linux-musl
+      # static, linked with rust-lld (.cargo/config.toml): no riscv64 C toolchain needed
+      - run: cargo build --release --target riscv64gc-unknown-linux-musl
+      - name: package
+        run: |
+          mkdir dist
+          cp target/riscv64gc-unknown-linux-musl/release/a64rv dist/a64rv-riscv64
+          cd dist && sha256sum a64rv-riscv64 > a64rv-riscv64.sha256 && cat a64rv-riscv64.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a64rv-riscv64
+          path: dist/
+
+  release:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, riscv64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: a64rv-riscv64
+          path: dist
+      - name: create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \
+            --title "$GITHUB_REF_NAME" --notes "a64rv $GITHUB_REF_NAME for riscv64 Linux (static)." \
+            dist/a64rv-riscv64 dist/a64rv-riscv64.sha256

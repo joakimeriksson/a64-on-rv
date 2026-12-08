@@ -1,0 +1,24 @@
+[package]
+name = "a64-on-rv"
+version = "0.1.0"
+edition = "2021"
+description = "User-mode binary translator: AArch64 Linux programs on RISC-V 64 Linux"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "a64rv"
+path = "src/lib.rs"
+
+[[bin]]
+name = "a64rv"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = 1
+panic = "abort"
+
+[profile.dev]
+panic = "abort"

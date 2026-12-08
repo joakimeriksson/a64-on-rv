@@ -1,0 +1,16 @@
+child argv0=first-name self=t_exec env=kept args: [a b] []
+execve by path: exit 3
+child argv0=second-name self=t_exec env=kept args:
+execve /proc/self/exe: exit 3
+child argv0=third-name self=t_exec env=kept args: [x]
+execveat path: exit 3
+child argv0=fourth-name self=t_exec env=kept args:
+execveat fd: exit 3
+child argv0=spawned-name self=t_exec env=kept args: [y]
+posix_spawn: exit 3
+native shell ran
+native /bin/sh: exit 5
+SIGPIPE: default
+sh: kill -PIPE $$: killed by signal 13
+missing program: exit 42
+exit 0

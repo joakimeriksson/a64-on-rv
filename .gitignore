@@ -1,0 +1,19 @@
+# build output
+/target
+/guest/build
+/guest/rust_std/target
+/guest/rust_std/Cargo.lock
+/build
+/dist
+# the AArch64 root and its downloaded packages (scripts/fetch-sysroot.sh)
+/sysroot
+/sysroot-cache
+*.deb
+# binaries: the translator, launchers and AArch64 programs (never commit Claude Code or Codex)
+/a64rv
+/a64rv-riscv64*
+/claude
+/codex
+*.arm64
+*.zst
+*.tar.gz

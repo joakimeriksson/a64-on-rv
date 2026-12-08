@@ -1,0 +1,11 @@
+# The translator runs on riscv64 Linux. It is built as a static musl executable and linked
+# with rust-lld (shipped with the Rust toolchain), so no riscv64 C toolchain is needed.
+# The image base is kept below 2 GiB because musl's libc.a is built for the medlow code model,
+# and away from the usual AArch64 ET_EXEC base (0x400000) so guest and host images never overlap.
+[target.riscv64gc-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = [
+  "-C", "target-feature=+crt-static,+zba,+zbb",
+  "-C", "link-self-contained=yes",
+  "-C", "link-arg=--image-base=0x70000000",
+]

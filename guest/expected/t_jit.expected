@@ -1,0 +1,7 @@
+rwx rewrite sum 59700 (expected 59700)
+w^x sum 51225 (expected 51225)
+self-patching sum 2301 (expected 2301)
+loop 10 -> 55
+loop 100 -> 5050
+loop 1000 -> 500500
+exit 0

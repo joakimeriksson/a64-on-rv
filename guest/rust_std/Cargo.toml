@@ -1,0 +1,12 @@
+[package]
+name = "rust_std"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[profile.release]
+# opt-level 1: no loop/SLP vectorization, since Advanced SIMD arithmetic is not translated yet
+# (milestone 2). strip = false: avoids running rust-objcopy on the host.
+opt-level = 1
+strip = false

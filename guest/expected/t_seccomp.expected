@@ -1,0 +1,17 @@
+malformed filter: -1 errno 22
+prctl(PR_GET_SECCOMP) before: 0
+install: 0
+prctl(PR_GET_SECCOMP) after: 2
+getppid: -1 errno 1
+getuid trapped: result 4242, si_syscall 174, si_arch 0xc00000b7, si_code 1, si_errno 7
+getpid works: 1
+child: getppid -1 errno 1
+child: exit 0
+after execve: getppid -1 errno 1, prctl(PR_GET_SECCOMP) 2
+execve of itself: exit 0
+execve of a native program: errno 13
+native execve: exit 3
+kill process filter: killed by signal 31
+strict mode: write works
+strict mode getpid: killed by signal 9
+exit 0

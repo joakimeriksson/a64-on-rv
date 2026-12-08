@@ -1,0 +1,9 @@
+fault in a load: handler saw the registers and flags ok, after return ok, flags ok
+fault in a SIMD load: handler saw the registers and flags ok, after return ok, flags ok
+fault in a load: handler saw the registers and flags ok, after return ok, flags ok
+fault in a SIMD load: handler saw the registers and flags ok, after return ok, flags ok
+signal during a loop: registers ok, flags ok, loop ran ok
+signal during a loop: registers ok, flags ok, loop ran ok
+self-modifying code with live registers: 1230 830
+blr x30: 16
+exit 0
