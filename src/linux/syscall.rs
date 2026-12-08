@@ -10,8 +10,10 @@
 //! - `renameat` (38) exists on arm64 only; it becomes renameat2 with flags 0.
 //! - `clone`: arm64 has CLONE_BACKWARDS argument order (tls before child_tid); CLONE_SETTLS
 //!   sets the guest TPIDR_EL0, never the host thread pointer; a new stack becomes the guest SP.
-//!   Threads (CLONE_VM) get a host thread each (`spawn_thread`); vfork-style clones run as a
-//!   fork.
+//!   Threads (CLONE_VM) get a host thread each (`spawn_thread`); forks go through the C
+//!   library's fork() with the translator's locks held (`fork_process`), so that the child
+//!   inherits no lock held by a thread it does not have; vfork-style clones run as a fork
+//!   whose parent waits until the child has executed a program or exited.
 //! - signals (`rt_sigaction`, `rt_sigprocmask`, `sigaltstack`, `rt_sigsuspend`,
 //!   `rt_sigreturn`, ...) are emulated in `signal.rs`; arm64's struct sigaction has
 //!   sa_restorer, riscv64's does not.
@@ -402,15 +404,31 @@ fn clone(th: &mut Thread, a: &[u64; 6]) -> i64 {
         // vfork: run as a fork (the child gets its own copy of the translator).
         flags &= !CLONE_VM;
     }
+    let vfork = flags & CLONE_VFORK != 0;
     let settls = flags & CLONE_SETTLS != 0;
     flags &= !(CLONE_SETTLS | CLONE_VFORK);
-    // No other thread may hold the runtime lock across the fork (the child would inherit it
-    // locked): fork with the lock held, the child then has it unlocked by the same thread.
-    let r = {
-        let _g = shared().lock();
-        unsafe { syscall6(nr::CLONE, flags, 0, ptid, ctid, 0, 0) }
-    };
+    // vfork: the parent waits until the child has executed a program or exited, as with a
+    // real vfork; the child holds the write end of a close-on-exec pipe until then.
+    let mut vpipe = [-1i32; 2];
+    if vfork {
+        // pipe2(O_CLOEXEC), moved out of the guest's usual descriptor range
+        if unsafe { syscall6(59, vpipe.as_mut_ptr() as u64, 0o2000000, 0, 0, 0, 0) } == 0 {
+            for fd in vpipe.iter_mut() {
+                let hi = unsafe { syscall6(nr::FCNTL, *fd as u64, 1030, 920, 0, 0, 0) }; // F_DUPFD_CLOEXEC
+                if hi >= 0 {
+                    unsafe { syscall6(nr::CLOSE, *fd as u64, 0, 0, 0, 0, 0) };
+                    *fd = hi as i32;
+                }
+            }
+        } else {
+            vpipe = [-1, -1];
+        }
+    }
+    let r = fork_process(flags, ptid, ctid);
     if r == 0 {
+        if vpipe[0] >= 0 {
+            unsafe { syscall6(nr::CLOSE, vpipe[0] as u64, 0, 0, 0, 0, 0) };
+        }
         let sh = shared();
         sh.pid.store(unsafe { syscall6(nr::GETPID, 0, 0, 0, 0, 0, 0) } as u64, Ordering::Relaxed);
         sh.n_threads.store(1, Ordering::Relaxed);
@@ -419,11 +437,65 @@ fn clone(th: &mut Thread, a: &[u64; 6]) -> i64 {
             g.persist_from = g.cache.index.len();
         }
         th.tid = super::rt::gettid();
+        // the other guest threads do not exist in the child
+        super::rt::forget_other_threads(&mut th.st.interrupt);
         if stack != 0 {
             th.st.x[31] = stack;
         }
         if settls {
             th.st.tpidr = tls;
+        }
+    } else if vpipe[0] >= 0 {
+        unsafe { syscall6(nr::CLOSE, vpipe[1] as u64, 0, 0, 0, 0, 0) };
+        if r > 0 {
+            let mut b = 0u8;
+            // EOF when the child has executed a program or exited (EINTR: retry)
+            while unsafe { syscall6(nr::READ, vpipe[0] as u64, &mut b as *mut u8 as u64, 1, 0, 0, 0) } == -4 {}
+        }
+        unsafe { syscall6(nr::CLOSE, vpipe[0] as u64, 0, 0, 0, 0, 0) };
+    }
+    r
+}
+
+/// Fork the translator for a guest fork (clone without CLONE_VM). Other host threads may
+/// hold locks at that moment, and the child would inherit them held by threads it does not
+/// have: so the translator's own locks are taken first, in a fixed order (the seccomp
+/// filters, then the runtime lock), and the C library's fork() takes its internal ones (the
+/// allocator's lock, stdio, the thread list) and resets them in the child. The guest's
+/// clone flags that fork() has no argument for are done here: CLONE_PARENT_SETTID in the
+/// parent, CLONE_CHILD_SETTID and CLONE_CHILD_CLEARTID in the child. Clones that fork()
+/// cannot express (an exit signal other than SIGCHLD, namespace flags, ...) still go to the
+/// kernel directly, with the translator's locks held.
+fn fork_process(flags: u64, ptid: u64, ctid: u64) -> i64 {
+    extern "C" {
+        fn fork() -> i32;
+    }
+    const SIGCHLD: u64 = 17;
+    let simple = flags & !(0xff | CLONE_PARENT_SETTID | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID) == 0
+        && flags & 0xff == SIGCHLD;
+    // lazily initialized state must not be half-initialized by another thread at the fork
+    let _ = super::tcache::settings();
+    let _filters = super::seccomp::lock_for_fork();
+    let _g = shared().lock();
+    if !simple {
+        return unsafe { syscall6(nr::CLONE, flags, 0, ptid, ctid, 0, 0) };
+    }
+    let r = unsafe { fork() } as i64;
+    if r < 0 {
+        return -(std::io::Error::last_os_error().raw_os_error().unwrap_or(11) as i64);
+    }
+    unsafe {
+        if r > 0 && flags & CLONE_PARENT_SETTID != 0 && ptid != 0 {
+            (ptid as *mut u32).write_volatile(r as u32);
+        }
+        if r == 0 {
+            let tid = super::rt::gettid();
+            if flags & CLONE_CHILD_SETTID != 0 && ctid != 0 {
+                (ctid as *mut u32).write_volatile(tid as u32);
+            }
+            if flags & CLONE_CHILD_CLEARTID != 0 {
+                syscall6(96, ctid, 0, 0, 0, 0, 0); // set_tid_address
+            }
         }
     }
     r

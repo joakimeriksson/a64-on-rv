@@ -209,6 +209,13 @@ fn no_new_privs() -> bool {
     unsafe { super::sys::syscall6(167, 39, 0, 0, 0, 0, 0) == 1 } // PR_GET_NO_NEW_PRIVS
 }
 
+/// Held across a fork, so that no other thread holds the filters (a reader in the middle of
+/// a check) in the child.
+pub fn lock_for_fork() -> ForkGuard {
+    ForkGuard(FILTERS.write().unwrap_or_else(|e| e.into_inner()))
+}
+pub struct ForkGuard(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, Vec<Vec<Insn>>>);
+
 fn install(prog: Vec<Insn>) {
     FILTERS.write().unwrap_or_else(|e| e.into_inner()).push(prog);
     ACTIVE.store(true, Ordering::Release);

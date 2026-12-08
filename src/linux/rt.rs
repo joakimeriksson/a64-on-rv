@@ -532,6 +532,16 @@ fn register(interrupt: *mut u64) {
     }
 }
 
+/// In a forked child: the calling thread is the only guest thread left.
+pub fn forget_other_threads(interrupt: *mut u64) {
+    let n = N_THREADS.load(Ordering::Acquire).min(THREADS.len());
+    for t in &THREADS[..n] {
+        t.store(0, Ordering::Release);
+    }
+    THREADS[0].store(interrupt as u64, Ordering::Release);
+    N_THREADS.store(1, Ordering::Release);
+}
+
 /// Translations were dropped: make every thread leave translated code soon, so it clears
 /// its lookup table (whose entries may point to dropped blocks). Threads are never freed.
 pub fn interrupt_all() {
