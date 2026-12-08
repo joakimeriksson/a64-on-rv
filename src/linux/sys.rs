@@ -153,9 +153,16 @@ pub fn flush_icache(start: u64, end: u64) {
     }
 }
 
+/// Random bytes that never wait for the kernel's entropy pool, as the kernel's own AT_RANDOM
+/// does not: GRND_INSECURE (Linux 5.6), else a blocking call. (Early after boot, on a machine
+/// without a hardware random number generator, a blocking call can wait for many seconds.)
 pub fn getrandom(buf: &mut [u8]) {
+    const GRND_INSECURE: u64 = 4;
     unsafe {
-        syscall6(nr::GETRANDOM, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0);
+        let r = syscall6(nr::GETRANDOM, buf.as_mut_ptr() as u64, buf.len() as u64, GRND_INSECURE, 0, 0, 0);
+        if r != buf.len() as i64 {
+            syscall6(nr::GETRANDOM, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0);
+        }
     }
 }
 
