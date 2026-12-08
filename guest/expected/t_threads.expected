@@ -1,0 +1,8 @@
+mutex counter 720000 (expected 720000), join values 2800
+atomic add 320000 cas 560000 byte 0
+tls ok 8 of 8, main tls 7
+condvar queue total 204002000
+64 threads done 64 join sum 4032
+barrier ok 8
+detached ran 4
+exit 0

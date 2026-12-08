@@ -1,0 +1,12 @@
+usr1 handled 2 signo ok 1
+blocked: handled 2 pending 1
+unblocked: handled 3
+timer ticks >= 5: 1
+busy loop interrupted: 1
+segv recovered 3, last address 0x20, segv blocked after 0
+handler on alternate stack: 1
+restarted read: 1 'x'
+interrupted read: -1 EINTR
+thread-directed signal ran in the target thread: 1
+resethand count 1
+exit 0

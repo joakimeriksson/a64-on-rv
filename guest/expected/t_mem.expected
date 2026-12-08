@@ -1,0 +1,14 @@
+globals 0x48fee48c73f20ca2
+walk 0x5f4958646642ce6e
+structs 0x99a31dd117e6bf03
+copies 0x0cd22ea403936513
+sorted 1
+sort-hash 0xf52db0b03c2c4330
+list 0x8de67e5155023772
+strcmp 38365048
+strlen 27
+unaligned 0x01020304e3b3d002
+asm-modes 0xdaa049de50159bb5
+asm-modes-mem 0xd1d438bf1197fc08
+literal 0xeeddccbae23f941c
+exit 48

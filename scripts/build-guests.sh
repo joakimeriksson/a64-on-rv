@@ -5,6 +5,9 @@
 # and linked with rust-lld from the Rust toolchain; no AArch64 sysroot is needed. Each C test
 # is also compiled for the development host and run there to produce guest/build/<test>.expected
 # (stdout and exit status); on an AArch64 host this is the same program run natively.
+# Several of them use AArch64 inline assembly, so on another host (an x86-64 CI runner) the
+# reference output recorded on AArch64 hardware in guest/expected/ is used instead; on an
+# AArch64 host the script checks that the recorded output is still what the host prints.
 set -eu
 cd "$(dirname "$0")/.."
 OUT=guest/build
@@ -15,6 +18,21 @@ LLD="$TOOLCHAIN_BIN/rust-lld"
 [ -x "$LLD" ] || { echo "rust-lld not found at $LLD (set TOOLCHAIN_BIN)" >&2; exit 1; }
 CC=${CC:-clang}
 HOSTCC=${HOSTCC:-cc}
+case $(uname -m) in aarch64 | arm64) AARCH64_HOST=1 ;; *) AARCH64_HOST= ;; esac
+# hostref name cmd...: the reference output of test <name> into $OUT/<name>.hostout
+hostref() {
+    name=$1; shift
+    if [ -n "$AARCH64_HOST" ]; then
+        set +e
+        "$@" > $OUT/$name.hostout
+        echo "exit $?" >> $OUT/$name.hostout
+        set -e
+        cmp -s $OUT/$name.hostout guest/expected/$name.expected ||
+            echo "warning: $name's output on this host differs from guest/expected/$name.expected (update it?)" >&2
+    else
+        cp guest/expected/$name.expected $OUT/$name.hostout
+    fi
+}
 
 CFLAGS="--target=aarch64-linux-gnu -ffreestanding -nostdlib -fno-stack-protector -mgeneral-regs-only -fno-asynchronous-unwind-tables -Wall -Wno-unused-function"
 
@@ -55,11 +73,8 @@ for t in t_flags t_mem t_muldiv; do
     done
     build_c $t -O2 pie
     # expected output from the host build of the same source
-    $HOSTCC -O1 -w -o $OUT/$t.host guest/rt_host.c guest/rt_common.c guest/$t.c
-    set +e
-    $OUT/$t.host > $OUT/$t.hostout
-    echo "exit $?" >> $OUT/$t.hostout
-    set -e
+    [ -z "$AARCH64_HOST" ] || $HOSTCC -O1 -w -o $OUT/$t.host guest/rt_host.c guest/rt_common.c guest/$t.c
+    hostref $t $OUT/$t.host
     for v in -O0 -O2 -O2-pie; do cp $OUT/$t.hostout $OUT/$t$v.expected; done
 done
 
@@ -85,19 +100,16 @@ if [ -f "$SYSROOT/usr/lib/aarch64-linux-gnu/Scrt1.o" ]; then
     # expected output from the host build
     for t in t_libc t_threads t_signals; do
         for opt in -O0 -O2; do build_dyn $t $opt; done
-        $HOSTCC -O1 -w -o $OUT/$t.host guest/dyn/$t.c -lm -lpthread
-        set +e
-        $OUT/$t.host > $OUT/$t.hostout
-        echo "exit $?" >> $OUT/$t.hostout
-        set -e
+        [ -z "$AARCH64_HOST" ] || $HOSTCC -O1 -w -o $OUT/$t.host guest/dyn/$t.c -lm -lpthread
+        hostref $t $OUT/$t.host
         for v in -O0 -O2; do cp $OUT/$t.hostout $OUT/$t$v.expected; done
     done
     # the cryptographic extension: expected output from the host build (an AArch64 Mac has
     # these instructions)
     CRYPTO="-march=armv8.4-a+crypto+sha3"
     for opt in -O0 -O2; do build_dyn t_crypto $opt "$CRYPTO"; done
-    if $HOSTCC -O1 $CRYPTO -o $OUT/t_crypto.host guest/dyn/t_crypto.c 2>/dev/null; then
-        $OUT/t_crypto.host > $OUT/t_crypto.hostout; echo "exit $?" >> $OUT/t_crypto.hostout
+    if [ -n "$AARCH64_HOST" ] && $HOSTCC -O1 $CRYPTO -o $OUT/t_crypto.host guest/dyn/t_crypto.c 2>/dev/null; then
+        hostref t_crypto $OUT/t_crypto.host
     else
         cp guest/expected/t_crypto.expected $OUT/t_crypto.hostout
     fi
@@ -116,12 +128,10 @@ if rustc --print sysroot >/dev/null 2>&1 && [ -d "$(rustc --print sysroot)/lib/r
      RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=yes" \
      cargo build -q --release --target aarch64-unknown-linux-musl \
         --config 'target.aarch64-unknown-linux-musl.linker="rust-lld"' && \
-     cargo build -q --release)
+     { [ -z "$AARCH64_HOST" ] || cargo build -q --release; })
     cp guest/rust_std/target/aarch64-unknown-linux-musl/release/rust_std $OUT/rust_std
-    set +e
-    guest/rust_std/target/release/rust_std one two > $OUT/rust_std.expected
-    echo "exit $?" >> $OUT/rust_std.expected
-    set -e
+    hostref rust_std guest/rust_std/target/release/rust_std one two
+    mv $OUT/rust_std.hostout $OUT/rust_std.expected
 else
     echo "note: aarch64-unknown-linux-musl not installed; skipping the Rust std test" >&2
 fi
