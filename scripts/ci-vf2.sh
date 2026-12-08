@@ -13,6 +13,8 @@
 #   RV_CACHE  download cache for the riscv64 packages (default sysroot-cache-riscv64)
 #   RAM_MB    the emulated board's RAM (default 4096)
 #   TIMEOUT   host seconds before the run is given up (default 2400)
+#   STRESS_RUNS  runs of the fork stress test (t_forkstress with 300 children, cache off
+#             and on in turn) after the suite (default 4)
 #
 # Needs, built beforehand: target/riscv64gc-unknown-linux-musl/release/a64rv,
 # guest/build (scripts/build-guests.sh) and sysroot/ (scripts/fetch-sysroot.sh).
@@ -30,6 +32,7 @@ WORK=${WORK:-build/ci-vf2}
 RV_CACHE=${RV_CACHE:-sysroot-cache-riscv64}
 RAM_MB=${RAM_MB:-4096}
 TIMEOUT=${TIMEOUT:-2400}
+STRESS_RUNS=${STRESS_RUNS:-4}
 A64RV=target/riscv64gc-unknown-linux-musl/release/a64rv
 RV_PACKAGES="coreutils libacl1 libc6 libgcc-s1 libattr1 libcap2 libgmp10 libselinux1 libpcre2-8-0 libssl3t64 libzstd1 zlib1g libsystemd0 bash libtinfo6 base-files dash diffutils findutils grep sed netbase"
 for f in "$A64RV" guest/build/hello sysroot/lib/ld-linux-aarch64.so.1 "$FIXTURE/Image" "$FIXTURE/initramfs.cpio.gz"; do
@@ -54,8 +57,8 @@ mkdir -p "$T"
 cp "$A64RV" scripts/run-tests.sh "$T/"
 cp -R guest/build "$T/build"
 cp -R sysroot "$T/sysroot"
-cat > "$ROOT/ci-run.sh" <<'EOF'
-#!/bin/sh
+printf '#!/bin/sh\nSTRESS_RUNS=%s\n' "$STRESS_RUNS" > "$ROOT/ci-run.sh"
+cat >> "$ROOT/ci-run.sh" <<'EOF'
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
 unset LANG LC_ALL
 cd /a64rv-test
@@ -64,6 +67,17 @@ start=$(date +%s)
 sh ./run-tests.sh
 status=$?
 echo "suite time: $(( $(date +%s) - start )) s (emulated clock)"
+# the fork stress test at full size (300 children), with the translation cache off and on
+export A64RV_SYSROOT=$PWD/sysroot
+k=0
+while [ $k -lt $STRESS_RUNS ]; do
+    k=$((k + 1))
+    if [ $((k % 2)) = 1 ]; then c=off; else rm -rf build/stress-cache; c=$PWD/build/stress-cache; fi
+    out=$(A64RV_CACHE=$c timeout 600 ./a64rv build/t_forkstress-O2 100 2> build/stress.err)
+    r=$?
+    echo "fork stress $k (cache ${c##*/}): $out (exit $r)"
+    [ $r = 0 ] || { status=1; head -3 build/stress.err; }
+done
 echo "A64RV_CI_STATUS=$status"
 EOF
 chmod 755 "$ROOT/ci-run.sh"
