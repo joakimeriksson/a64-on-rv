@@ -158,6 +158,24 @@ cache_test() {
     esac
 }
 
+# Processes a test left behind: everything still running with the test's own HOME (each cc-*
+# and cx-* test has a new one) after a short grace period. They are listed and killed, and
+# the test fails. Prints nothing and returns 0 when there are none.
+leftovers() { # home
+    k=0
+    while :; do
+        pids=$(grep -lzx "HOME=$1" /proc/[0-9]*/environ 2>/dev/null | sed 's|^/proc/||; s|/environ$||' | grep -vx "$$")
+        [ -z "$pids" ] && return 0
+        [ $k -ge 20 ] && break
+        k=$((k + 1)); sleep 0.1
+    done
+    for p in $pids; do
+        echo "     left behind: pid $p: $(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | cut -c1-120)"
+        kill -9 "$p" 2>/dev/null
+    done
+    return 1
+}
+
 report() { # name ms ok
     if [ "$3" = ok ]; then
         pass=$((pass + 1)); printf 'PASS %-18s %6d ms\n' "$1" "$2"
@@ -190,9 +208,13 @@ for t in $tests; do
         (cd "$work" && env HOME="$home" CX="$(cd "$CODEX_DIR" && pwd)/codex" CODEX_DIR="$(cd "$CODEX_DIR" && pwd)" bash -c "$cmd") > build/$t.out 2> build/$t.err < /dev/null
         status=$?
         end=$(date +%s%N)
+        left=$(leftovers "$home")
         rm -rf "$home" "$work"
         ms=$(( (end - start) / 1000000 ))
-        if grep -qE "$re" build/$t.out build/$t.err && { [ "$want" = - ] || [ "$status" = "$want" ]; }; then
+        if [ -n "$left" ]; then
+            report $t $ms bad
+            echo "$left"
+        elif grep -qE "$re" build/$t.out build/$t.err && { [ "$want" = - ] || [ "$status" = "$want" ]; }; then
             report $t $ms ok
         else
             report $t $ms bad
@@ -218,9 +240,13 @@ for t in $tests; do
         env -u A64RV_SYSROOT HOME=$home bash -c "$cmd" > build/$t.out 2> build/$t.err < /dev/null
         status=$?
         end=$(date +%s%N)
+        left=$(leftovers "$home")
         rm -rf "$home"
         ms=$(( (end - start) / 1000000 ))
-        if grep -qE "$re" build/$t.out && [ "$status" = "$want" ]; then
+        if [ -n "$left" ]; then
+            report $t $ms bad
+            echo "$left"
+        elif grep -qE "$re" build/$t.out && [ "$status" = "$want" ]; then
             report $t $ms ok
         else
             report $t $ms bad
@@ -240,9 +266,13 @@ for t in $tests; do
         env HOME=$home $envs $A64RV $CLAUDE $args > build/$t.out 2> build/$t.err < /dev/null
         status=$?
         end=$(date +%s%N)
+        left=$(leftovers "$home")
         rm -rf "$home"
         ms=$(( (end - start) / 1000000 ))
-        if grep -qE "$re" build/$t.out && [ "$status" = "$want" ]; then
+        if [ -n "$left" ]; then
+            report $t $ms bad
+            echo "$left"
+        elif grep -qE "$re" build/$t.out && [ "$status" = "$want" ]; then
             report $t $ms ok
         else
             report $t $ms bad

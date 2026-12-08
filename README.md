@@ -387,13 +387,14 @@ The root is then `A64RV_SYSROOT` or `sysroot/` next to `a64rv`.
 | t_sys | auxv contents (HWCAP), the ID registers, brk, mmap/mprotect/munmap, TPIDR_EL0, uname, files with arm64 open flags, readlink /proc/self/exe, fork + wait, counters, DC ZVA, unknown syscall |
 | t_crypto | AES-128 (FIPS-197 C.1) encryption and decryption, GCM test case 2 with PMULL GHASH, SHA-256 of "abc", EOR3/BCAX/RAX1/XAR, through compiler intrinsics (expected output from the Mac's CPU) |
 | t_seccomp | a BPF filter with ERRNO and TRAP (SIGSYS details), inherited by a child, kept across execve, a native execve refused, KILL_PROCESS, strict mode, a malformed filter rejected |
-| cx-* | only when Codex is there (`CODEX_DIR`): `--version`, `login status`, `sandbox -- uname -m`, `exec` reaching 401, and the sandbox: no writes in the default read-only mode, and in workspace-write mode a write in the working directory succeeds while one outside it is refused; each with a new HOME and no login |
+| cx-* | only when Codex is there (`CODEX_DIR`): `--version`, `login status`, `sandbox -- uname -m`, `exec` reaching 401, and the sandbox: no writes in the default read-only mode, and in workspace-write mode a write in the working directory succeeds while one outside it is refused; each with a new HOME and no login; a test fails if processes with its HOME are still running afterwards (they are killed) |
 | t_undef, t_segv | unsupported instruction (SVE) and memory fault reporting |
 | rust_std | a Rust std program, static musl (built only when the `aarch64-unknown-linux-musl` Rust target is installed) |
 | t_libc | dynamically linked glibc: printf of floats, strtod, qsort, malloc/realloc, string functions, libm, rounding modes and exception flags |
 | cu-* | Debian arm64 coreutils compared with the host's: true, false, echo, ls -l, cat, sha256sum, wc, sort, date, seq, expr, stdbuf (LD_PRELOAD of a library from the root) |
 | sig-pipe | `yes \| head -1`: yes dies of SIGPIPE (status 141) |
 | cache-* | the persistent cache, each with a new cache directory: a second run of a glibc program takes its blocks from the cache with the same output; a program file replaced by another is not run from the old translations; a truncated cache file and a damaged segment are not used; four processes filling the same cache at once, then a run using it; self-modifying code in a cached page of the program's text (`t_smcfile`, run twice); `--pretranslate` of libc used by a program's first run |
+| t_forkstress | fork + exec of itself, fork + exec of a native program and posix_spawn (CLONE_VM \| CLONE_VFORK), while four threads keep translating new code and making system calls; no child may hang (a child that inherited a lock held by a vanished thread would) |
 | t_smcfile | rewriting a function in the program's own text (mprotect, store, IC IVAU) that cached code calls with a direct branch |
 | t_siglat | signal delivery to a spinning thread, a blocked read, a nanosleep loop, and a busy child killed by a default action (each must be under 100 ms; about 0.2 ms on the board) |
 | t_threads | pthreads: mutex, condition variables, LDXR/STXR and LDAXR/STLXR atomics, TLS, 64 threads, pthread_exit/join, detached threads, a barrier |
@@ -402,7 +403,7 @@ The root is then `A64RV_SYSROOT` or `sysroot/` next to `a64rv`.
 | t_regs | all general registers and NZCV at a fault in translated code and in an interpreted SIMD load (the handler checks and changes the frame's registers), at a timer signal interrupting a loop, self-modifying code with live registers, BLR X30 |
 | t_exec | execve of AArch64 programs keeps argv[0], arguments and environment: by path, `/proc/self/exe`, execveat by path and with AT_EMPTY_PATH, posix_spawn; a native `/bin/sh`; SIGPIPE at its default in the guest and in a shell it starts; a missing program |
 | launch-* | a launcher (copy of a64rv) for t_exec started by native bash with `exec -a foo`; t_exec run through a launcher (its children re-execute the launcher natively); `tlaunch.env` settings reach the program |
-| cc-* | only when the Claude Code binary is present (`./claude.arm64`, or `./claude`): `--version` (JIT on and off), `--help`, `-p hello` without a login (each with a new empty HOME); through the launcher from native bash: `--version`, `exec -a ugrep` (`--version` and a search), `exec -a rg` (the same), `exec -a bfs` |
+| cc-* | only when the Claude Code binary is present (`./claude.arm64`, or `./claude`): `--version` (JIT on and off), `--help`, `-p hello` without a login (each with a new empty HOME); through the launcher from native bash: `--version`, `exec -a ugrep` (`--version` and a search), `exec -a rg` (the same), `exec -a bfs`; as with cx-*, a test that leaves processes behind fails |
 
 The C tests are built at -O0, -O2 and (static ones) -O2 static-PIE. `run-tests.sh` runs
 everything with the persistent cache in `build/a64c` unless `A64RV_CACHE` says otherwise
