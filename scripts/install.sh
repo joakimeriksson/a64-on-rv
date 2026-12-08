@@ -16,7 +16,9 @@
 #   --prefix DIR          where everything goes (default ~/.local/share/a64-on-rv)
 #   --bindir DIR          where the claude/codex commands go (default ~/.local/bin)
 #   --sysroot-only DIR    only fetch the AArch64 root into DIR (any machine; used by
-#                         scripts/fetch-sysroot.sh), with --cache DIR and --packages "..."
+#                         scripts/fetch-sysroot.sh), with --cache DIR, --packages "..." and
+#                         --arch A (a Debian architecture, default arm64; DIST=... in the
+#                         environment picks the release, default bookworm)
 #
 # Run it again to update: it fetches the current versions and replaces the installed ones.
 # Claude Code's own updater is turned off in its launcher (claude.env): it would replace the
@@ -39,7 +41,7 @@ RUNTIME_PACKAGES="libc6 libgcc-s1 libstdc++6 coreutils libacl1 libattr1 libselin
 PREFIX=${HOME}/.local/share/a64-on-rv
 BINDIR=${HOME}/.local/bin
 WANT_CLAUDE= WANT_CODEX= A64RV_LOCAL= CLAUDE_VERSION=stable CODEX_TAG=
-SYSROOT_ONLY= CACHE= PACKAGES=
+SYSROOT_ONLY= CACHE= PACKAGES= DEB_ARCH=arm64
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "install.sh: $*"; exit 1; }
@@ -59,6 +61,7 @@ while [ $# -gt 0 ]; do
     --sysroot-only) SYSROOT_ONLY=${2:?}; shift ;;
     --cache) CACHE=${2:?}; shift ;;
     --packages) PACKAGES=${2:?}; shift ;;
+    --arch) DEB_ARCH=${2:?}; shift ;;
     -h | --help) usage ;;
     *) say "install.sh: unknown option $1"; usage ;;
     esac
@@ -120,10 +123,10 @@ fetch_sysroot() { # root cache packages
     else
         say "note: gpgv or the Debian archive keyring is missing: the release file's signature is not checked (HTTPS only)"
     fi
-    want=$(awk '/^SHA256:/ { s = 1; next } /^[A-Za-z]/ { s = 0 } s && $3 == "main/binary-arm64/Packages.gz" { print $1 }' "$cache/InRelease")
-    [ -n "$want" ] || die "main/binary-arm64/Packages.gz is not in the release file"
+    want=$(awk '/^SHA256:/ { s = 1; next } /^[A-Za-z]/ { s = 0 } s && $3 == "main/binary-'"$DEB_ARCH"'/Packages.gz" { print $1 }' "$cache/InRelease")
+    [ -n "$want" ] || die "main/binary-$DEB_ARCH/Packages.gz is not in the release file"
     if [ ! -f "$cache/Packages.gz" ] || [ "$(sha256 "$cache/Packages.gz")" != "$want" ]; then
-        fetch "$DEBIAN_MIRROR/dists/$DEBIAN_DIST/main/binary-arm64/Packages.gz" "$cache/Packages.gz"
+        fetch "$DEBIAN_MIRROR/dists/$DEBIAN_DIST/main/binary-$DEB_ARCH/Packages.gz" "$cache/Packages.gz"
         verify "$cache/Packages.gz" "$want" "Packages.gz"
     fi
     gzip -dc "$cache/Packages.gz" > "$cache/Packages"
@@ -161,7 +164,7 @@ fetch_sysroot() { # root cache packages
 
 if [ -n "$SYSROOT_ONLY" ]; then
     fetch_sysroot "$SYSROOT_ONLY" "${CACHE:-$SYSROOT_ONLY.cache}" "${PACKAGES:-$RUNTIME_PACKAGES}"
-    say "AArch64 root ready: $SYSROOT_ONLY"
+    say "$DEB_ARCH root ready: $SYSROOT_ONLY"
     exit 0
 fi
 
