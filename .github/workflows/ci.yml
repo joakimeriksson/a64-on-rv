@@ -47,6 +47,62 @@ jobs:
           name: a64rv-riscv64
           path: dist/
 
+  vf2:
+    # The whole-program suite (scripts/run-tests.sh: loader, system calls, signals, threads,
+    # exec, the cache, seccomp) on RISC-V: sbc-emu's emulated VisionFive 2, pinned below.
+    # The real board (scripts/test-board.sh) is the reference; Claude Code and Codex are not
+    # downloaded here, so their tests are skipped.
+    name: run-tests.sh on an emulated VisionFive 2 (sbc-emu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      SBC_EMU_REV: fb24d4209772d9bc26c638d1b4348a3936bd5b78
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: joakimeriksson/sbc-emu
+          ref: ${{ env.SBC_EMU_REV }}
+          path: sbc-emu
+      - name: packages (clang for the guest tests, cpio, Debian's archive keyring)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang cpio debian-archive-keyring
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: riscv64gc-unknown-linux-musl, aarch64-unknown-linux-musl
+      - uses: actions/cache@v4
+        with:
+          path: |
+            sbc-emu/target
+            sbc-emu/cache/orangepi-rv/downloads
+            ~/.rustup/toolchains/1.98.1-*
+          key: sbc-emu-${{ runner.os }}-${{ env.SBC_EMU_REV }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            sysroot-cache
+            sysroot-cache-riscv64
+          key: debian-${{ hashFiles('scripts/fetch-sysroot.sh', 'scripts/ci-vf2.sh') }}
+      - name: build sbc-emu (its pinned toolchain, rust-toolchain.toml)
+        working-directory: sbc-emu
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo build --release -p sbc-emu
+      - name: VisionFive 2 fixture (pinned, checksummed Alpine packages)
+        working-directory: sbc-emu
+        run: sh scripts/visionfive2-fixture.sh
+      - name: arm64 sysroot, guest tests, a64rv
+        run: |
+          sh scripts/fetch-sysroot.sh
+          sh scripts/build-guests.sh
+          cargo build --release --target riscv64gc-unknown-linux-musl
+      - name: run-tests.sh on the emulated board
+        run: SBC_EMU=sbc-emu/target/release/sbc-emu FIXTURE=sbc-emu/cache/visionfive2 sh scripts/ci-vf2.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vf2-serial-log
+          path: build/ci-vf2/serial.log
+
   release:
     name: draft release
     if: startsWith(github.ref, 'refs/tags/v')

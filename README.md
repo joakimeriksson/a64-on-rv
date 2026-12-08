@@ -368,6 +368,15 @@ The root is then `A64RV_SYSROOT` or `sysroot/` next to `a64rv`.
   expected output; the C tests' expected output comes from compiling them for the
   development host. The coreutils tests run the same command natively on the board and
   under the translator and compare.
+- `scripts/ci-vf2.sh` (what CI runs on every push): the same `run-tests.sh` on
+  [sbc-emu](https://github.com/joakimeriksson/sbc-emu)'s emulated VisionFive 2
+  (`--board visionfive2`, a pinned commit, booted directly with OpenSBI, Alpine's mainline
+  kernel and a BusyBox initramfs). The tests run chrooted in a minimal Debian trixie
+  riscv64 root (GNU coreutils, bash) that the script appends to the initramfs, with
+  a64rv, `build/` and the arm64 sysroot. Claude Code and Codex are not downloaded there, so
+  their tests are skipped. It is an emulator: it has no U74 instruction-cache or timing
+  behaviour, and the kernel is mainline Alpine, not StarFive's; the run on a real board,
+  `test-board.sh`, is the reference for a release.
 
 | test | what |
 |---|---|
