@@ -14,14 +14,20 @@ env:
 
 jobs:
   test:
-    name: cargo test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # macos-latest is AArch64 (Apple silicon): the differential tests (tests/diff_native.rs) run the
-        # instructions natively there and compare with the translation
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    name: cargo test (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --release
+
+  # macOS on Apple silicon: the differential tests (tests/diff_native.rs) run the instructions
+  # natively there and compare with the translation. Its own job, which the release does not
+  # wait for: hosted macOS arm64 runners are sometimes not available at all (the job is then
+  # cancelled); a run that fails still shows red.
+  test-macos:
+    name: cargo test (macos-latest, differential tests)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -106,7 +112,7 @@ jobs:
   release:
     name: draft release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, riscv64]
+    needs: [test, riscv64, vf2]
     runs-on: ubuntu-latest
     permissions:
       contents: write
