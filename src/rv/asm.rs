@@ -57,6 +57,42 @@ pub struct Asm {
     fixups: Vec<(usize, Label, FixKind)>,
     /// Position of the most recently bound label (see `retarget_last`).
     last_bind: usize,
+    /// Number of labels bound so far (since `clear`).
+    pub binds: u32,
+    /// The integer registers the words emitted since it was last cleared write (see
+    /// `writes_mask`).
+    pub written: u32,
+}
+
+/// Per major opcode: 0 = writes no integer register (stores, branches, fences), 1 = writes
+/// rd, 2 = JAL/JALR (with a link register: a call). Opcodes that write an FP rd count as
+/// writing that integer register: an over-approximation.
+const WCLASS: [u8; 32] = {
+    let mut t = [1u8; 32];
+    t[0x23 >> 2] = 0;
+    t[0x27 >> 2] = 0;
+    t[0x63 >> 2] = 0;
+    t[0x0f >> 2] = 0;
+    t[0x6f >> 2] = 2;
+    t[0x67 >> 2] = 2;
+    t
+};
+
+/// The integer registers an instruction word writes, as a mask (all of them for a call).
+#[inline]
+pub fn writes_mask(w: u32) -> u32 {
+    let rd = (w >> 7) & 31;
+    match WCLASS[((w >> 2) & 31) as usize] {
+        0 => 0,
+        1 => (1 << rd) & !1,
+        _ => {
+            if rd != 0 {
+                !0
+            } else {
+                0
+            }
+        }
+    }
 }
 
 pub fn fits_i12(v: i64) -> bool {
@@ -110,24 +146,26 @@ const STORE: u32 = 0x23;
 impl Default for Asm {
     /// An empty assembler that has not allocated (cheap to `std::mem::take`).
     fn default() -> Self {
-        Asm { code: Vec::new(), labels: Vec::new(), fixups: Vec::new(), last_bind: 0 }
+        Asm { code: Vec::new(), labels: Vec::new(), fixups: Vec::new(), last_bind: 0, binds: 0, written: 0 }
     }
 }
 
 impl Asm {
     pub fn new() -> Self {
-        Asm { code: Vec::with_capacity(256), labels: Vec::new(), fixups: Vec::new(), last_bind: 0 }
+        Asm { code: Vec::with_capacity(256), labels: Vec::new(), fixups: Vec::new(), last_bind: 0, binds: 0, written: 0 }
     }
 
     /// Start over, keeping the buffers.
     pub fn clear(&mut self) {
         self.last_bind = 0;
+        self.binds = 0;
         self.code.clear();
         self.labels.clear();
         self.fixups.clear();
     }
 
     pub fn emit(&mut self, w: u32) {
+        self.written |= writes_mask(w);
         self.code.push(w);
     }
 
@@ -144,6 +182,12 @@ impl Asm {
     pub fn bind(&mut self, l: Label) {
         self.labels[l.0 as usize] = Some(self.code.len() as u32);
         self.last_bind = self.code.len();
+        self.binds += 1;
+    }
+
+    /// Keep `retarget_last` from changing the instructions emitted so far.
+    pub fn barrier(&mut self) {
+        self.last_bind = self.code.len();
     }
 
     /// If the last instruction is an ALU operation, a load, LUI or AUIPC writing `from`, and
@@ -159,6 +203,7 @@ impl Asm {
             return false;
         }
         self.code[n - 1] = (w & !(31 << 7)) | ((to as u32) << 7);
+        self.written |= 1 << to;
         true
     }
 

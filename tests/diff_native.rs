@@ -675,3 +675,64 @@ fn probe_exclusive() {
         eprintln!("{ld:08x} {stx:08x}: {res:?}");
     }
 }
+
+/// Runs of 2-8 instructions (data processing, loads and stores, conditional branches over
+/// one instruction) on a few registers, some kept in host registers and some in CpuState,
+/// so that values pass between instructions through the translator's register cache.
+#[test]
+fn diff_sequences() {
+    // x3 is the load/store base; x0, x1, x9, x20, x26 are mapped; x5-x8 live in CpuState;
+    // 31 (XZR or SP) makes compares (fused with a following B.cond)
+    const REGS: [u32; 10] = [0, 1, 5, 6, 7, 8, 9, 20, 26, 31];
+    let jit = Jit::new();
+    let mut buf = vec![0u8; BUF];
+    let bufmid = buf.as_mut_ptr() as u64 + BUF_MID as u64;
+    let seed = std::env::var("DIFF_SEED").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let iters = std::env::var("DIFF_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(30_000);
+    let mut rng = Rng((0x5e9 ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)) | 1);
+    let mut fails = Vec::new();
+    let pick = |rng: &mut Rng| REGS[rng.below(REGS.len() as u64) as usize];
+    for _ in 0..iters {
+        let n = 2 + rng.below(7) as usize;
+        let mut snippet = Vec::with_capacity(n + 1);
+        while snippet.len() < n {
+            let w = match rng.below(8) {
+                // LDR/STR (64 or 32 bits) [x3, #imm]
+                0 | 1 => {
+                    let rt = pick(&mut rng);
+                    let size = if rng.below(2) == 0 { 3 } else { 2 };
+                    let imm = rng.below(8) as u32;
+                    let load = rng.below(2) as u32;
+                    (size << 30) | 0x3900_0000 | (load << 22) | (imm << 10) | (3 << 5) | rt
+                }
+                // B.cond / CBZ / CBNZ over the next instruction
+                2 if snippet.len() + 1 < n => match rng.below(2) {
+                    0 => 0x5400_0040 | rng.below(16) as u32,
+                    _ => 0x3400_0040 | ((rng.below(2) as u32) << 31) | ((rng.below(2) as u32) << 24) | pick(&mut rng),
+                },
+                _ => {
+                    let t = &DP[rng.below(DP.len() as u64) as usize];
+                    let mut w = (rng.next() as u32 & !t.mask) | t.value;
+                    for &lo in t.regs {
+                        w = (w & !(31 << lo)) | (pick(&mut rng) << lo);
+                    }
+                    w
+                }
+            };
+            if decode(w) == Inst::Undefined {
+                continue;
+            }
+            snippet.push(w);
+        }
+        let mut st = init_state(&mut rng);
+        set(&mut st, 3, bufmid + 8 * rng.below(8));
+        let what = format!("seq {:08x?}", snippet);
+        if let Err(e) = check(&jit, &snippet, &st, &mut buf, rng.next(), &what) {
+            fails.push(e);
+            if fails.len() > 10 {
+                break;
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}

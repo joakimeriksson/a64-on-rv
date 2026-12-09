@@ -24,7 +24,7 @@
 //! needs.
 
 use crate::a64::decode::*;
-use crate::rv::asm::{fits_i12, Asm, Reg, RA, SP as SP_REG, F0, F1, F2, F3, A0, A1, A2, A3, A4, A5, A6, A7, S0, S1, S10, S11, S2, S3, S4, S5, S6, S7, S8, S9, T0, T1, T2, T3, T4, T5, T6, ZERO};
+use crate::rv::asm::{fits_i12, writes_mask, Asm, Reg, RA, SP as SP_REG, F0, F1, F2, F3, A0, A1, A2, A3, A4, A5, A6, A7, S0, S1, S10, S11, S2, S3, S4, S5, S6, S7, S8, S9, T0, T1, T2, T3, T4, T5, T6, ZERO};
 use crate::state::*;
 
 /// Where each guest instruction's code starts: (host word index, guest instruction index).
@@ -169,6 +169,34 @@ fn xoff(r: R) -> i32 {
     }
 }
 
+/// How a cached host register holds a guest register's value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Full,
+    /// the low 32 bits, zero-extended
+    Z32,
+    /// the low 32 bits, sign-extended
+    S32,
+}
+
+/// A guest register that is also in a temporary (see `Tr::begin_unit`).
+#[derive(Clone, Copy)]
+struct Cached {
+    g: R,
+    h: Reg,
+    held: Held,
+    /// (pending entries) the word that made `h` hold the value: a load of it into `h`
+    /// (`load`) or the store of `h` to it; and `Asm::binds` then
+    pos: u32,
+    load: bool,
+    binds: u32,
+    /// the last unit that used it
+    used: u32,
+}
+const NO_CACHED: Cached = Cached { g: 0, h: 0, held: Held::Full, pos: 0, load: false, binds: 0, used: 0 };
+const NCACHE: usize = 16;
+const NPEND: usize = 8;
+
 pub(crate) struct Tr {
     pub(crate) a: Asm,
     /// Offset of the current instruction from the block start, in bytes.
@@ -181,13 +209,235 @@ pub(crate) struct Tr {
     pub(crate) need: u8,
     /// Exit stubs: (word index of the link word, target's offset from the block start).
     pub(crate) sites: Vec<Site>,
+    // Guest registers that live in CpuState are also kept in temporaries between the
+    // instructions of a block (write-through: every write still goes to CpuState, so it is
+    // complete whenever a fault, signal or helper looks at it; the cache only saves loads).
+    // An entry made by an instruction is checked against the code it emitted when the
+    // instruction is done (`end_unit`).
+    /// the order `t` hands out temporaries in during this unit
+    order: [Reg; TEMPS.len()],
+    /// host registers (bit mask) holding cached values this unit has read
+    pinned: u32,
+    /// host registers holding cached values (a superset during a unit)
+    held: u32,
+    /// the `held` that `order` was made for
+    order_held: u32,
+    /// an entry was dropped since `held` was last recomputed
+    removed: bool,
+    unit_start: usize,
+    unit: u32,
+    cache: [Cached; NCACHE],
+    ncache: usize,
+    pend: [Cached; NPEND],
+    npend: usize,
 }
 
 impl Tr {
+    pub(crate) fn new(a: Asm, page_off: i64, sites: Vec<Site>) -> Tr {
+        Tr {
+            a,
+            off: 0,
+            page_off,
+            ntemp: 0,
+            need_flags: false,
+            need: 0,
+            sites,
+            order: TEMPS,
+            pinned: 0,
+            held: 0,
+            order_held: 0,
+            removed: false,
+            unit_start: 0,
+            unit: 0,
+            cache: [NO_CACHED; NCACHE],
+            ncache: 0,
+            pend: [NO_CACHED; NPEND],
+            npend: 0,
+        }
+    }
+
     pub(crate) fn t(&mut self) -> Reg {
-        let r = TEMPS[self.ntemp];
-        self.ntemp += 1;
-        r
+        loop {
+            let r = self.order[self.ntemp];
+            self.ntemp += 1;
+            // (a cached value this instruction has read is still needed)
+            if self.pinned & (1 << r) == 0 {
+                if self.held & (1 << r) != 0 {
+                    self.evict_host(r);
+                    self.held &= !(1 << r);
+                }
+                return r;
+            }
+        }
+    }
+
+    /// Start translating one instruction (or a fused group). Temporaries are handed out
+    /// free ones first, then the ones holding cached registers, least recently used first.
+    pub(crate) fn begin_unit(&mut self) {
+        self.a.barrier();
+        self.unit_start = self.a.code.len();
+        self.a.written = 0;
+        self.unit += 1;
+        self.pinned = 0;
+        self.npend = 0;
+        self.ntemp = 0;
+        let held = self.held;
+        if held == self.order_held {
+            return;
+        }
+        self.order_held = held;
+        let mut n = 0;
+        for &r in &TEMPS {
+            if held & (1 << r) == 0 {
+                self.order[n] = r;
+                n += 1;
+            }
+        }
+        for &r in &TEMPS {
+            if held & (1 << r) != 0 {
+                self.order[n] = r;
+                n += 1;
+            }
+        }
+    }
+
+    /// The registers this unit's code has written so far (all of them after a call).
+    fn unit_writes(&self) -> u32 {
+        self.a.written
+    }
+
+    /// Finish a unit: drop the cached registers its code overwrote, keep the entries it
+    /// made that still hold.
+    pub(crate) fn end_unit(&mut self) {
+        let wmask = self.unit_writes();
+        if wmask != 0 && self.ncache != 0 {
+            let mut k = 0;
+            while k < self.ncache {
+                if wmask & (1 << self.cache[k].h) != 0 {
+                    self.ncache -= 1;
+                    self.cache[k] = self.cache[self.ncache];
+                    self.removed = true;
+                } else {
+                    k += 1;
+                }
+            }
+        }
+        for i in 0..self.npend {
+            let mut p = self.pend[i];
+            let pos = p.pos as usize;
+            // a label bound since: a path that skipped this may join the code after it
+            if p.binds != self.a.binds {
+                continue;
+            }
+            if p.load && writes_mask(self.a.code[pos]) != 1 << p.h {
+                continue;
+            }
+            if self.a.code[pos + 1..].iter().any(|&w| writes_mask(w) & (1 << p.h) != 0) {
+                continue;
+            }
+            p.used = self.unit;
+            self.held |= 1 << p.h;
+            if self.ncache == NCACHE {
+                let mut k = 0;
+                for j in 1..NCACHE {
+                    if self.cache[j].used < self.cache[k].used {
+                        k = j;
+                    }
+                }
+                self.cache[k] = p;
+                self.removed = true;
+            } else {
+                self.cache[self.ncache] = p;
+                self.ncache += 1;
+            }
+        }
+        self.npend = 0;
+        if self.removed {
+            self.removed = false;
+            self.recount();
+        }
+    }
+
+    /// Recompute `held` from the entries.
+    fn recount(&mut self) {
+        let mut held = 0u32;
+        for c in &self.cache[..self.ncache] {
+            held |= 1 << c.h;
+        }
+        self.held = held;
+    }
+
+    /// Drop every cached copy of guest register `r` (it is being written).
+    fn forget(&mut self, r: R) {
+        if self.ncache == 0 && self.npend == 0 {
+            return;
+        }
+        let mut k = 0;
+        while k < self.ncache {
+            if self.cache[k].g == r {
+                self.ncache -= 1;
+                self.cache[k] = self.cache[self.ncache];
+                self.removed = true;
+            } else {
+                k += 1;
+            }
+        }
+        let mut k = 0;
+        while k < self.npend {
+            if self.pend[k].g == r {
+                self.npend -= 1;
+                self.pend[k] = self.pend[self.npend];
+            } else {
+                k += 1;
+            }
+        }
+    }
+
+    fn evict_host(&mut self, h: Reg) {
+        let mut k = 0;
+        while k < self.ncache {
+            if self.cache[k].h == h {
+                self.ncache -= 1;
+                self.cache[k] = self.cache[self.ncache];
+                self.removed = true;
+            } else {
+                k += 1;
+            }
+        }
+    }
+
+    /// A cached copy of guest register `r` (a full one if `full`), pinned for this unit.
+    fn lookup(&mut self, r: R, full: bool) -> Option<(Reg, Held)> {
+        if self.ncache == 0 {
+            return None;
+        }
+        let mut k = 0;
+        while k < self.ncache {
+            let c = self.cache[k];
+            if c.g == r && (!full || c.held == Held::Full) {
+                // (written by this unit's code so far: no longer the value)
+                let h = c.h;
+                if self.unit_writes() & (1 << h) != 0 {
+                    self.ncache -= 1;
+                    self.cache[k] = self.cache[self.ncache];
+                    self.removed = true;
+                    continue;
+                }
+                self.cache[k].used = self.unit;
+                self.pinned |= 1 << h;
+                return Some((h, c.held));
+            }
+            k += 1;
+        }
+        None
+    }
+
+    /// Note that the last word emitted made temporary `h` hold guest register `g`.
+    fn pend_add(&mut self, g: R, h: Reg, held: Held, load: bool) {
+        if self.npend < NPEND && TEMPS.contains(&h) {
+            self.pend[self.npend] = Cached { g, h, held, pos: self.a.code.len() as u32 - 1, load, binds: self.a.binds, used: 0 };
+            self.npend += 1;
+        }
     }
 
     /// A register holding guest register `r` read as `how`: for a mapped register read as
@@ -211,17 +461,88 @@ impl Tr {
                 }
             };
         }
-        let t = self.t();
-        match how {
-            Rd::X => self.a.ld(t, STATE, xoff(r)),
-            Rd::Wz => self.a.lwu(t, STATE, xoff(r)),
-            Rd::Ws => self.a.lw(t, STATE, xoff(r)),
+        if let Some((h, held)) = self.lookup(r, how == Rd::X) {
+            return match how {
+                Rd::X => h,
+                Rd::Wz => {
+                    let t = self.t();
+                    if held == Held::Z32 {
+                        self.a.mv(t, h);
+                    } else {
+                        self.a.zext_w(t, h);
+                    }
+                    t
+                }
+                Rd::Ws => {
+                    let t = self.t();
+                    if held == Held::S32 {
+                        self.a.mv(t, h);
+                    } else {
+                        self.a.sext_w(t, h);
+                    }
+                    t
+                }
+            };
         }
+        let t = self.t();
+        let held = match how {
+            Rd::X => {
+                self.a.ld(t, STATE, xoff(r));
+                Held::Full
+            }
+            Rd::Wz => {
+                self.a.lwu(t, STATE, xoff(r));
+                Held::Z32
+            }
+            Rd::Ws => {
+                self.a.lw(t, STATE, xoff(r));
+                Held::S32
+            }
+        };
+        self.pend_add(r, t, held, true);
         t
     }
 
     fn rdsf(&mut self, r: R, sf: bool) -> Reg {
         self.rd(r, if sf { Rd::X } else { Rd::Wz })
+    }
+
+    /// A register whose low 32 bits are guest register `r`'s (the upper bits are
+    /// unspecified), for 32-bit operations whose result's low half depends only on their
+    /// operands' low halves and is zero-extended afterwards. A mapped register is
+    /// returned as it is (the caller must not write it).
+    fn rd_lo(&mut self, r: R) -> Reg {
+        if r == ZR {
+            return ZERO;
+        }
+        if let Some(h) = host_reg(r) {
+            return h;
+        }
+        if let Some((h, _)) = self.lookup(r, false) {
+            return h;
+        }
+        let t = self.t();
+        self.a.lw(t, STATE, xoff(r));
+        self.pend_add(r, t, Held::S32, true);
+        t
+    }
+
+    /// Operand 2 of a 32-bit shifted-register instruction, as `rd_lo` gives it: only the
+    /// low 32 bits are meaningful.
+    fn shifted_lo(&mut self, rm: R, shift: Shift, amount: u8) -> Reg {
+        let x = self.rd_lo(rm);
+        if amount == 0 || x == ZERO {
+            return x;
+        }
+        let amt = amount as u32;
+        let t = self.t();
+        match shift {
+            Shift::Lsl => self.a.slliw(t, x, amt),
+            Shift::Lsr => self.a.srliw(t, x, amt),
+            Shift::Asr => self.a.sraiw(t, x, amt),
+            Shift::Ror => self.a.roriw(t, x, amt),
+        }
+        t
     }
 
     /// Write a 64-bit value.
@@ -236,7 +557,11 @@ impl Tr {
                     self.a.mv(h, v);
                 }
             }
-            None => self.a.sd(v, STATE, xoff(r)),
+            None => {
+                self.forget(r);
+                self.a.sd(v, STATE, xoff(r));
+                self.pend_add(r, v, Held::Full, false);
+            }
         }
     }
 
@@ -251,9 +576,11 @@ impl Tr {
                 self.a.zext_w(h, v);
                 return;
             }
+            self.forget(r);
             let t = self.t();
             self.a.zext_w(t, v);
             self.a.sd(t, STATE, xoff(r));
+            self.pend_add(r, t, Held::Full, false);
         } else {
             self.wr(r, v);
         }
@@ -1179,7 +1506,9 @@ impl Tr {
                 self.wr(rd, t);
             }
             AddSubImm { sf, sub, s, rd, rn, imm } => {
-                let a = self.rdsf(rn, sf);
+                // (32-bit without flags: the sum's low half only depends on rn's, and it is
+                // zero-extended)
+                let a = if !sf && !(s && self.need_flags) { self.rd_lo(rn) } else { self.rdsf(rn, sf) };
                 let res;
                 if s && self.need_flags {
                     let b = self.t();
@@ -1198,7 +1527,8 @@ impl Tr {
                 self.wr(rd, res);
             }
             LogicImm { sf, op, rd, rn, imm } => {
-                let a = self.rdsf(rn, sf);
+                // (32-bit: the result is zero-extended before it is written or tested)
+                let a = if sf { self.rd(rn, Rd::X) } else { self.rd_lo(rn) };
                 let res = if fits_i12(imm as i64) || (!sf && fits_i12(imm as i32 as i64)) {
                     let res = self.t();
                     let imm12 = if sf { imm as i64 } else { imm as i32 as i64 } as i32;
@@ -1285,6 +1615,11 @@ impl Tr {
                         self.a.slli(u, n, 64 - lsb);
                         self.a.or(res, res, u);
                     }
+                } else if rn == rm && lsb != 0 {
+                    // ROR (immediate)
+                    let m = self.rd_lo(rm);
+                    self.a.roriw(res, m, lsb);
+                    self.a.zext_w(res, res);
                 } else {
                     let m = self.rd(rm, Rd::Wz);
                     if lsb == 0 {
@@ -1442,15 +1777,29 @@ impl Tr {
                 }
             },
 
+            LogicReg { op: LogicOp::Orr, invert: false, rn: ZR, amount: 0, sf, rd, rm, .. } => {
+                // MOV: a load or a zero-extension straight into the destination
+                let v = self.rdsf(rm, sf);
+                self.wr(rd, v);
+            }
             LogicReg { sf, op, invert, rd, rn, rm, shift, amount } => {
-                let a = self.rdsf(rn, sf);
-                let b = self.shifted(sf, rm, shift, amount);
+                // (32-bit: `logic` zero-extends the result, so the operands' upper halves
+                // do not matter)
+                let (a, b) = if sf {
+                    (self.rd(rn, Rd::X), self.shifted(true, rm, shift, amount))
+                } else {
+                    (self.rd_lo(rn), self.shifted_lo(rm, shift, amount))
+                };
                 let res = self.logic(sf, op, invert, a, b);
                 self.wr(rd, res);
             }
             AddSubReg { sf, sub, s, rd, rn, rm, shift, amount } => {
-                let a = self.rdsf(rn, sf);
-                let b = self.shifted(sf, rm, shift, amount);
+                // (32-bit without flags: ADDW/SUBW only read the operands' low halves)
+                let (a, b) = if !sf && !(s && self.need_flags) {
+                    (self.rd_lo(rn), self.shifted_lo(rm, shift, amount))
+                } else {
+                    (self.rdsf(rn, sf), self.shifted(sf, rm, shift, amount))
+                };
                 let res = self.addsub(sf, sub, s, a, b);
                 self.wr(rd, res);
             }
@@ -1963,7 +2312,7 @@ fn branch_off(i: &Inst) -> i64 {
 /// Only addresses `ok` accepts are read.
 fn flags_live_at(mut pc: u64, fetch: &dyn Fn(u64) -> Option<u32>, ok: &dyn Fn(u64) -> bool) -> u8 {
     let mut needed = 0u8;
-    for _ in 0..8 {
+    for _ in 0..32 {
         if !ok(pc) {
             return F_ALL;
         }
@@ -2171,13 +2520,13 @@ impl Translator {
         asm.clear();
         let mut sites = std::mem::take(&mut self.sites);
         sites.clear();
-        let mut tr = Tr { a: asm, off: 0, page_off: (pc & 0xfff) as i64, ntemp: 0, need_flags: false, need: 0, sites };
+        let mut tr = Tr::new(asm, (pc & 0xfff) as i64, sites);
         self.map.clear();
         let mut ended = false;
         let mut k = 0;
         while k < n {
             tr.off = 4 * k as i64;
-            tr.ntemp = 0;
+            tr.begin_unit();
             tr.need = self.need[k];
             tr.need_flags = self.need[k] != 0;
             self.map.push((tr.a.pos() as u32, k as u32));
@@ -2193,10 +2542,12 @@ impl Translator {
                         tr.need = 0;
                         tr.need_flags = false;
                         tr.insn(self.words[k + 1], self.insts[k + 1]);
-                        tr.ntemp = 0;
+                        tr.end_unit();
+                        tr.begin_unit();
                         // (fused takes the branch to be the instruction after the compare)
                         self.map.push((tr.a.pos() as u32, k as u32));
                         if let Some(done) = tr.fused(self.insts[k], self.insts[k + 2], &mut self.map, k + 1) {
+                            tr.end_unit();
                             ended = done;
                             k += 3;
                             continue;
@@ -2207,17 +2558,19 @@ impl Translator {
             }
             if k + 1 < n && self.live_after[k + 1] == 0 {
                 if let Some(done) = tr.fused(self.insts[k], self.insts[k + 1], &mut self.map, k) {
+                    tr.end_unit();
                     ended = done;
                     k += 2;
                     continue;
                 }
             }
             ended = tr.insn(self.words[k], self.insts[k]);
+            tr.end_unit();
             k += 1;
         }
         if !ended {
             tr.off = 4 * n as i64;
-            tr.ntemp = 0;
+            tr.begin_unit();
             tr.exit_to(0);
         }
         tr.a.finish();
