@@ -17,6 +17,9 @@ a64rv [options] <aarch64-program> [args...]
                <file>.<pid> target/.../a64rv)
   A64RV_CACHE=<dir>|off  the persistent translation cache (default ~/.cache/a64rv)
   A64RV_CACHE_MAX=<MiB>  its size limit (default 512)
+  A64RV_FAULTLOG=1  report each fault (guest PC, address, instruction, module) that is
+               handed to the program's own signal handler, e.g. a crash the program reports
+               itself
 
 a64rv --pretranslate [--force] <file|dir>...   translate AArch64 ELF files into the cache
 ```
