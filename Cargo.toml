@@ -1,6 +1,6 @@
 [package]
 name = "a64-on-rv"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "User-mode binary translator: AArch64 Linux programs on RISC-V 64 Linux"
 license = "MIT OR Apache-2.0"
