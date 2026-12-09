@@ -29,7 +29,7 @@ scp -q $OPTS target/riscv64gc-unknown-linux-musl/release/a64rv "$BOARD:$BOARD_DI
 # shellcheck disable=SC2086
 scp -q $OPTS scripts/run-tests.sh scripts/cc-timing.py "$BOARD:$BOARD_DIR/"
 # The Claude Code launcher: the AArch64 binary becomes claude.arm64 and ./claude a copy of
-# the translator that runs it (see the README, "Running Claude Code").
+# the translator that runs it (see docs/usage.md, "Claude Code").
 # shellcheck disable=SC2086
 ssh $OPTS "$BOARD" "cd $BOARD_DIR && mv a64rv.new a64rv && \
   if [ -f claude ] && [ ! -e claude.arm64 ] && [ \"\$(od -An -tx1 -j18 -N2 claude | tr -d ' ')\" = b700 ]; then mv claude claude.arm64; fi && \
