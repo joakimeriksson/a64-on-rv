@@ -58,7 +58,7 @@ through a launcher (see [Launchers](docs/usage.md#launchers)).
   in (they stop at "Not logged in"); logging in is done as on any machine. It is slower than on an ARM64 machine: on a
   VisionFive 2, `claude --version` takes 0.3 to 0.6 s, the interactive first screen 6 to 8
   s, and a `-p` run about 8 to 10 s before it reaches the network. Translated code runs about
-  3 to 4 times slower than the same code compiled natively for the board, and translation
+  2 to 3.5 times slower than the same code compiled natively for the board, and translation
   itself is a large part of the start-up; the translation cache makes later starts faster.
   Model responses are not slowed down, but everything Claude Code does locally is.
 - Codex runs (`--version`, `login`, `doctor`, `exec`, `sandbox`). TLS is slower than native:

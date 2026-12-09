@@ -76,6 +76,6 @@ Does not work yet:
 - seccomp: filters apply to the whole process (as with TSYNC), no user-notification
   listeners, and a native program cannot be executed while a filter is installed.
 - FPCR.FZ, FPCR.DN and FPCR.AH are ignored; FPSR.IDC is never set.
-- Speed: 3.5-4x slower than the same C compiled natively (see
+- Speed: 2-3.5x slower than the same C compiled natively (see
   [Performance](design.md#performance)). The first run of a big program is dominated by
   translation; later runs take their translations from the persistent cache.

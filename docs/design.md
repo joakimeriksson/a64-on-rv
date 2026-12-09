@@ -39,6 +39,16 @@ block, and stores them back when translated code returns, so `CpuState` is compl
 the runtime looks at it. A call to the SIMD/FP interpreter stores the mapped registers it can
 read (all of them for a load or store, which may fault) and reloads the one it can write.
 
+**Register cache.** Within a block, the other guest registers are also kept in the
+temporaries between instructions: a value loaded from or stored to `CpuState` stays in its
+temporary until the temporary is needed for something else (free temporaries are handed out
+first). Writes still go to `CpuState` (write-through), so it stays complete for faults,
+signals and the interpreter; the cache only saves loads. An entry an instruction makes is
+kept only if the RISC-V code it emitted does not write that temporary afterwards, call out,
+or bind a label a path skipping the entry could join at (`Tr::begin_unit`/`end_unit`).
+`tests/diff_native.rs` (`diff_sequences`) checks random instruction sequences against the
+CPU.
+
 **Flags.** N, Z, C and V are 0/1 values in a4-a7 (kept in `CpuState` around interpreter
 calls). A backward liveness pass over the block, per flag, decides which flags each
 flag-setting instruction computes; at a block exit the flags live are those the code at the
@@ -213,17 +223,20 @@ sides except:
 
 `scripts/bench-board.sh` on the VisionFive 2 (U74 at 1.5 GHz):
 
-| part | native (gcc -O2) | translated (clang -O2 AArch64) | milestone 3 |
-|---|---|---|---|
-| loop (50M iterations) | 137 ms | 496 ms | 1241 ms |
-| sha256 (4 MiB) | 146 ms | 605 ms | 783 ms |
-| quicksort (300k) | 59 ms | 161 ms | 299 ms |
-| fib(30) | 15 ms | 53 ms | 113 ms |
+| part | native (gcc -O2) | translated (clang -O2 AArch64) | v0.1.1 | milestone 3 | qemu-user 10.0 |
+|---|---|---|---|---|---|
+| loop (50M iterations) | 135 ms | 345 ms | 478 ms | 1241 ms | 1101 ms |
+| sha256 (4 MiB) | 144 ms | 345 ms | 605 ms | 783 ms | 493 ms |
+| quicksort (300k) | 58 ms | 125 ms | 165 ms | 299 ms | 309 ms |
+| fib(30) | 14 ms | 50 ms | 53 ms | 113 ms | 233 ms |
+
+(v0.1.1: before the register cache. qemu-user: Debian's 10.0.13 build on the same board.)
 
 Claude Code's start-up is mostly translation: `-p hello` translates 340,000 blocks (3.2
 million guest instructions, 70 MB of code) in about 3 s of its 10.4 s, plus about 1 s
 inserting them, and goes through the dispatcher 660,000 times. Translation costs about
-0.5 µs per guest instruction in isolation (`examples/tbench.rs`), more in the real run
+0.6 µs per guest instruction in isolation (`examples/tbench.rs`; the register cache made it
+about 25% slower, and a warm `-p hello` about 5% faster), more in the real run
 (cold caches, first touches of the program's pages). `A64RV_PROF` and
 `scripts/prof-report.py` show where the time goes; `examples/tdump.rs` writes one block's
 translation for `objdump -b binary -m riscv:rv64 -D`.
