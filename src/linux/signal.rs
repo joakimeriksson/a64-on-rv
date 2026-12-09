@@ -83,6 +83,8 @@ fn handler_addr() -> u64 {
 /// (which ignores SIGPIPE): the guest inherits those, not the translator's own settings.
 static ORIG_IGNORED: AtomicU64 = AtomicU64::new(0);
 static ORIG_RECORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A64RV_FAULTLOG: report every synchronous fault handed to a guest handler (debugging).
+static FAULTLOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 extern "C" fn record_dispositions() {
     let mut mask = 0u64;
@@ -106,6 +108,7 @@ static RECORD_DISPOSITIONS: extern "C" fn() = record_dispositions;
 /// ones the process was started with. Rust's runtime ignores SIGPIPE; that is put back
 /// (otherwise the guest, and every program it executes, would run with SIGPIPE ignored).
 pub fn init() {
+    FAULTLOG.store(std::env::var_os("A64RV_FAULTLOG").is_some(), Ordering::Relaxed);
     let orig = if ORIG_RECORDED.load(Ordering::Acquire) { ORIG_IGNORED.load(Ordering::Relaxed) } else { 0 };
     for sig in 1..=64u64 {
         let mut old = [0u64; 3];
@@ -491,6 +494,9 @@ extern "C" fn host_handler(sig: i32, info: *mut u8, uc: *mut u8) {
         let k = sig as usize;
         let handler = TABLE.handler[k].load(Ordering::Acquire);
         if handler > SIG_IGN && th.sig.mask & bit(sig) == 0 {
+            if FAULTLOG.load(Ordering::Relaxed) {
+                log_fault(sig, code, addr, hpc, gpc);
+            }
             unsafe {
                 std::ptr::copy_nonoverlapping(info, (*th.sig.info.get())[k].as_mut_ptr(), 128);
                 th.st.pc = gpc;
@@ -522,6 +528,44 @@ extern "C" fn host_handler(sig: i32, info: *mut u8, uc: *mut u8) {
     if pc >= a64rv_safe_start as *const () as u64 && pc < a64rv_safe_end as *const () as u64 {
         unsafe { *(uc.add(176) as *mut u64) = a64rv_safe_intr as *const () as u64 };
     }
+}
+
+/// A64RV_FAULTLOG: one line per fault handed to the guest (no allocation).
+fn log_fault(sig: u64, code: i32, addr: u64, hpc: u64, gpc: u64) {
+    let mut b = [0u8; 18];
+    eprint_raw("a64rv: fault sig ");
+    eprint_raw(fmt_hex(sig, &mut b));
+    eprint_raw(" code ");
+    eprint_raw(fmt_hex(code as u64, &mut b));
+    eprint_raw(" tid ");
+    eprint_raw(fmt_hex(rt::gettid(), &mut b));
+    eprint_raw(" guest pc ");
+    eprint_raw(fmt_hex(gpc, &mut b));
+    eprint_raw(" addr ");
+    eprint_raw(fmt_hex(addr, &mut b));
+    eprint_raw(" host pc ");
+    eprint_raw(fmt_hex(hpc, &mut b));
+    let cr = shared().cfg.code_range;
+    if hpc >= cr.0 && hpc < cr.1 {
+        eprint_raw(" (code cache)");
+    } else {
+        eprint_raw(" (translator +");
+        eprint_raw(fmt_hex(hpc.wrapping_sub(shared().cfg.host_image.0), &mut b));
+        eprint_raw(")");
+    }
+    eprint_raw(" insn ");
+    eprint_raw(fmt_hex(unsafe { (gpc as *const u32).read_volatile() } as u64, &mut b));
+    let sh = shared();
+    if !sh.held_by_me() {
+        let g = sh.lock();
+        if let Some((m, off)) = g.module_of(gpc) {
+            eprint_raw(" ");
+            eprint_raw(&g.modules[m as usize].path);
+            eprint_raw("+");
+            eprint_raw(fmt_hex(off, &mut b));
+        }
+    }
+    eprint_raw("\n");
 }
 
 /// A fault the guest does not handle (or a fault in the translator): report and exit as the

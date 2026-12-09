@@ -150,6 +150,7 @@ fn usage() -> ! {
     crate::rtlog!("  --stats      print translation statistics at exit (also A64RV_STATS=1)");
     crate::rtlog!("a64rv --pretranslate [--force] <file|dir>...   translate AArch64 ELF files into the cache");
     crate::rtlog!("  A64RV_CACHE=<dir>|off  persistent translation cache (default ~/.cache/a64rv)");
+    crate::rtlog!("  A64RV_FAULTLOG=1  report each fault handed to the program's own signal handler");
     std::process::exit(2);
 }
 
@@ -179,7 +180,7 @@ fn own_at_flags() -> u64 {
     0
 }
 
-/// How the translator was started (see the README, "Running"):
+/// How the translator was started (see docs/usage.md, "Running"):
 /// - `a64rv [options] prog args...`, the usual way;
 /// - re-executed by a guest's execve: `a64rv --a64rv-exec [options] prog args...`;
 /// - by binfmt_misc with the P flag (AT_FLAGS bit 0): `a64rv fullpath argv0 args...`;
@@ -391,6 +392,7 @@ pub fn main() {
         brk_start: ld.brk,
         brk_cur: ld.brk,
         protected: Default::default(),
+        smc_open: Default::default(),
         n_translated: 0,
         n_guest_insns: 0,
         n_smc_faults: 0,
@@ -535,6 +537,7 @@ fn find_block(th: &mut Thread, pc: u64, link_site: Option<u64>) -> u64 {
             let mut p = page_down(pc);
             while p < pc + 4 * n {
                 if g.protected.insert(p) {
+                    g.smc_open.remove(&p);
                     mprotect(p, rt::PAGE, PROT_READ);
                 }
                 p += rt::PAGE;

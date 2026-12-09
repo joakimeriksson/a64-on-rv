@@ -289,6 +289,7 @@ fn dispatch(th: &mut Thread, nr: u64, a: &[u64; 6]) -> i64 {
                 if exec && !write && g.all_exec(a[0], a[1]) {
                     // still the same code, now read-only: translations stay valid
                     g.protected.retain(|&p| p < a[0] || p >= a[0] + a[1]);
+                    g.smc_open.retain(|&p| p < a[0] || p >= a[0] + a[1]);
                 } else {
                     g.forget(a[0], a[1]);
                     if exec {

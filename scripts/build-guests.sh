@@ -115,7 +115,7 @@ if [ -f "$SYSROOT/usr/lib/aarch64-linux-gnu/Scrt1.o" ]; then
     fi
     for v in -O0 -O2; do cp $OUT/t_crypto.hostout $OUT/t_crypto$v.expected; done
     # fixed expected output (AArch64 Linux only)
-    for t in t_jit t_exec t_regs t_siglat t_smcfile t_seccomp t_forkstress; do
+    for t in t_jit t_exec t_regs t_siglat t_smcfile t_seccomp t_forkstress t_smcrace; do
         for opt in -O0 -O2; do build_dyn $t $opt; cp guest/expected/$t.expected $OUT/$t$opt.expected; done
     done
 else

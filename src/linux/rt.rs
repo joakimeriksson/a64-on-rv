@@ -37,7 +37,7 @@ pub struct Config {
     pub sigtramp: u64,
 }
 
-/// A file-backed executable mapping (see the README, "Modules").
+/// A file-backed executable mapping (see docs/design.md, "Modules").
 pub struct Module {
     pub path: String,
     pub start: u64,
@@ -74,6 +74,10 @@ pub struct Inner {
     pub brk_cur: u64,
     /// Guest-writable pages holding translated code, made read-only on the host.
     pub protected: HashSet<u64>,
+    /// Pages `unprotect` made writable again (and nothing has changed their protection since):
+    /// a write fault on one of them is another thread's that raced with the unprotect, and
+    /// is retried rather than passed to the guest.
+    pub smc_open: HashSet<u64>,
     pub n_translated: u64,
     pub n_guest_insns: u64,
     pub n_smc_faults: u64,
@@ -429,17 +433,22 @@ impl Inner {
         if !self.protected.is_empty() {
             self.protected.retain(|&p| p < start || p >= end);
         }
+        if !self.smc_open.is_empty() {
+            self.smc_open.retain(|&p| p < start || p >= end);
+        }
         if hit && self.cache.invalidate(start, end) > 0 {
             interrupt_all();
         }
     }
 
     /// A guest write hit a write-protected code page: drop its translations and let the
-    /// write through.
+    /// write through. Also true for a page another thread unprotected after this write
+    /// faulted (the write can be retried).
     pub fn unprotect(&mut self, page: u64) -> bool {
         if !self.protected.remove(&page) {
-            return false;
+            return self.smc_open.contains(&page);
         }
+        self.smc_open.insert(page);
         if self.cache.invalidate(page, page + PAGE) > 0 {
             interrupt_all();
         }
@@ -454,7 +463,8 @@ impl Inner {
         for &p in &pages {
             self.unprotect(p);
         }
-        !pages.is_empty()
+        // (or another thread unprotected the page after the call failed)
+        !pages.is_empty() || !self.smc_open.is_empty()
     }
 }
 
